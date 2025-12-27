@@ -1,10 +1,13 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using OpenTabletDriver.Configurations.Parsers.Wacom.Intuos4;
 using OpenTabletDriver.Plugin.Attributes;
 using OpenTabletDriver.Plugin.Output;
+using OpenTabletDriver.Desktop.Interop;
 using OpenTabletDriver.Plugin.Tablet;
 using OpenTabletDriver.Plugin.Tablet.Wheel;
+using OpenTabletDriver.Desktop.Binding.Wheel.Actions;
+using OpenTabletDriver.Plugin.Tablet.Wheel.Actions;
 
 #nullable enable
 
@@ -13,22 +16,45 @@ namespace OpenTabletDriver.Desktop.Binding
     [PluginIgnore]
     public class BindingHandler : IPositionedPipelineElement<IDeviceReport>
     {
+        private readonly TabletReference tablet;
+        private readonly uint? wheelSteps;
+        private readonly double? halfWheelSteps;
+        private readonly double? threeHalfWheelSteps;
+
+        private WheelModeManager wheelManager;
+        private uint? lastWheelPosition;
+        private float currentWheelDelta;
+        private IDeviceReport? lastReport;
+
+        public event Action<IDeviceReport>? Emit;
+
         public BindingHandler(TabletReference tablet)
         {
             this.tablet = tablet;
             this.wheelSteps = tablet.Properties.Specifications.Wheel?.StepCount ?? 0;
             this.halfWheelSteps = tablet.Properties.Specifications.Wheel?.StepCount / 2d;
             this.threeHalfWheelSteps = this.halfWheelSteps * 3d;
+
+            wheelManager = new WheelModeManager(
+                WheelDefaults.LoadFromConfig(tablet),
+                new WheelActionFactory()
+            );
+            
+            wheelManager.OnWheelAction = (action, direction) =>
+            {
+                action.Execute(direction);
+            };
+            
         }
 
         public ThresholdBindingState? Tip { set; get; }
         public ThresholdBindingState? Eraser { set; get; }
         private bool _isEraser;
 
-        public Dictionary<int, BindingState?> PenButtons { set; get; } = new Dictionary<int, BindingState?>();
-        public Dictionary<int, BindingState?> AuxButtons { set; get; } = new Dictionary<int, BindingState?>();
-        public Dictionary<int, BindingState?> MouseButtons { set; get; } = new Dictionary<int, BindingState?>();
-        public Dictionary<int, BindingState?> WheelButtons { set; get; } = new Dictionary<int, BindingState?>();
+        public Dictionary<int, BindingState?> PenButtons { set; get; } = new();
+        public Dictionary<int, BindingState?> AuxButtons { set; get; } = new();
+        public Dictionary<int, BindingState?> MouseButtons { set; get; } = new();
+        public Dictionary<int, BindingState?> WheelButtons { set; get; } = new();
 
         public BindingState? MouseScrollDown { set; get; }
         public BindingState? MouseScrollUp { set; get; }
@@ -38,19 +64,13 @@ namespace OpenTabletDriver.Desktop.Binding
 
         public PipelinePosition Position => PipelinePosition.PostTransform;
 
-        private readonly TabletReference tablet;
-        private readonly uint? wheelSteps;
-        private readonly double? halfWheelSteps;
-        private readonly double? threeHalfWheelSteps;
-
-        private uint? lastWheelPosition;
-        private float currentWheelDelta;
-
-        public event Action<IDeviceReport>? Emit;
-
         public void Consume(IDeviceReport report)
         {
+            lastReport = report;
+
             HandleBinding(report);
+            wheelManager.Tick();
+
             Emit?.Invoke(report);
         }
 
@@ -58,34 +78,39 @@ namespace OpenTabletDriver.Desktop.Binding
         {
             if (report is IEraserReport eraserReport)
                 _isEraser = eraserReport.Eraser;
+
             if (report is ITabletReport tabletReport)
                 HandleTabletReport(tablet, tablet.Properties.Specifications.Pen, tabletReport);
+
             if (report is IAuxReport auxReport)
                 HandleAuxiliaryReport(tablet, auxReport);
+
             if (report is IMouseReport mouseReport)
                 HandleMouseReport(tablet, mouseReport);
+
             if (report is IWheelButtonReport wheelButtonReport)
                 HandleWheelButtonReport(tablet, wheelButtonReport);
+
             if (report is IAbsoluteWheelReport absoluteWheelReport)
                 HandleAbsoluteWheelReport(tablet, absoluteWheelReport);
+
             if (report is IRelativeWheelReport relativeWheelReport)
                 HandleRelativeWheelReport(tablet, relativeWheelReport, relativeWheelReport.Delta);
+
             if (report is OutOfRangeReport)
                 HandleOutOfRangeReport(tablet, report);
         }
 
         private void HandleOutOfRangeReport(TabletReference tablet, IDeviceReport report)
         {
-            for (var i = 0; i < PenButtons.Count; i++)
-            {
-                if (PenButtons.TryGetValue(i, out var binding))
-                    binding?.Invoke(tablet, report, false);
-            }
+            foreach (var kv in PenButtons)
+                kv.Value?.Invoke(tablet, report, false);
         }
 
         private void HandleTabletReport(TabletReference tablet, PenSpecifications pen, ITabletReport report)
         {
-            float pressurePercent = (float)report.Pressure / (float)pen.MaxPressure * 100f;
+            float pressurePercent = (float)report.Pressure / pen.MaxPressure * 100f;
+
             if (_isEraser)
                 Eraser?.Invoke(tablet, report, pressurePercent);
             else
@@ -96,6 +121,7 @@ namespace OpenTabletDriver.Desktop.Binding
 
         private void HandleAuxiliaryReport(TabletReference tablet, IAuxReport report)
         {
+            wheelManager.UpdateAuxButtons(report.AuxButtons);
             HandleBindingCollection(tablet, report, AuxButtons, report.AuxButtons);
         }
 
@@ -126,8 +152,6 @@ namespace OpenTabletDriver.Desktop.Binding
             ClockwiseRotation?.Invoke(tablet, report, ref currentWheelDelta);
             CounterClockwiseRotation?.Invoke(tablet, report, ref currentWheelDelta);
 
-            // Some issues with keys staying pressed when holding on specific tablets
-            // This will cause consistency issues on higher end machines
             ClockwiseRotation?.Invoke(tablet, report, false);
             CounterClockwiseRotation?.Invoke(tablet, report, false);
         }
@@ -137,21 +161,83 @@ namespace OpenTabletDriver.Desktop.Binding
             return (int?)((((int?)to - from + threeHalfWheelSteps) % wheelSteps) - halfWheelSteps);
         }
 
-        private static void HandleBindingCollection(TabletReference tablet, IDeviceReport report, IDictionary<int, BindingState?> bindings, IList<bool> newStates)
+        private static void HandleBindingCollection(
+            TabletReference tablet,
+            IDeviceReport report,
+            IDictionary<int, BindingState?> bindings,
+            IList<bool> newStates)
         {
             for (int i = 0; i < newStates.Count; i++)
-            {
                 if (bindings.TryGetValue(i, out var binding))
                     binding?.Invoke(tablet, report, newStates[i]);
-            }
         }
 
-        private static void HandleRangeBindingCollection(TabletReference tablet, IDeviceReport report, IDictionary<int, RangeBindingState?> bindings, float value)
+        private void TriggerWheelBinding(string action)
         {
-            for (int i = 0; i < bindings.Count; i++)
+            if (lastReport == null)
+                return;
+        
+            var kb = DesktopInterop.VirtualKeyboard;
+        
+            switch (action)
             {
-                if (bindings.TryGetValue(i, out var binding))
-                    binding?.Invoke(tablet, report, value);
+                case "ScrollUp":
+                    MouseScrollUp?.Invoke(tablet, lastReport, true);
+                    break;
+        
+                case "ScrollDown":
+                    MouseScrollDown?.Invoke(tablet, lastReport, true);
+                    break;
+        
+                case "ZoomIn":
+                    kb.Press("LeftControl");
+                    kb.Press("Plus");
+                    kb.Release("Plus");
+                    kb.Release("LeftControl");
+                    break;
+        
+                case "ZoomOut":
+                    kb.Press("LeftControl");
+                    kb.Press("Minus");
+                    kb.Release("Minus");
+                    kb.Release("LeftControl");
+                    break;
+        
+                case "BrushLarger":
+                    kb.Press("RightBracket");
+                    kb.Release("RightBracket");
+                    break;
+        
+                case "BrushSmaller":
+                    kb.Press("LeftBracket");
+                    kb.Release("LeftBracket");
+                    break;
+        
+                case "Undo":
+                    kb.Press("LeftControl");
+                    kb.Press("Z");
+                    kb.Release("Z");
+                    kb.Release("LeftControl");
+                    break;
+        
+                case "Redo":
+                    kb.Press("LeftControl");
+                    kb.Press("LeftShift");
+                    kb.Press("Z");
+                    kb.Release("Z");
+                    kb.Release("LeftShift");
+                    kb.Release("LeftControl");
+                    break;
+        
+                case "LayerUp":
+                    kb.Press("PageUp");
+                    kb.Release("PageUp");
+                    break;
+        
+                case "LayerDown":
+                    kb.Press("PageDown");
+                    kb.Release("PageDown");
+                    break;
             }
         }
     }

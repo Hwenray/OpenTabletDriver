@@ -13,8 +13,12 @@
     },
     "AuxiliaryButtons": {
       "ButtonCount": 8
+    },
+    "Wheel": {
+      "StepCount": 24
     }
   },
+
   "DigitizerIdentifiers": [
     {
       "VendorID": 1155,
@@ -22,9 +26,7 @@
       "InputReportLength": 10,
       "OutputReportLength": 8,
       "ReportParser": "OpenTabletDriver.Configurations.Parsers.XP_Pen.XP_PenReportParser",
-      "OutputInitReport": [
-        "ArAE"
-      ]
+      "OutputInitReport": [ "ArAE" ]
     },
     {
       "VendorID": 1155,
@@ -32,12 +34,52 @@
       "InputReportLength": 1101,
       "OutputReportLength": 1101,
       "ReportParser": "OpenTabletDriver.Configurations.Parsers.XP_Pen.XP_PenReportParser",
-      "OutputInitReport": [
-        "ArAE"
-      ]
+      "OutputInitReport": [ "ArAE" ]
+    },
+    {
+      "VendorID": 1155,
+      "ProductID": 40979,
+      "InputReportLength": 10,
+      "ReportParser": "OpenTabletDriver.Configurations.Parsers.Parblo.IntangboMF1Report"
     }
   ],
+
   "Attributes": {
     "libinputoverride": "1"
-  }
+  },
+
+  "WheelModes": [
+    {
+      "Name": "Scroll",
+      "Enabled": true,
+      "ActionType": "Scroll"
+    },
+    {
+      "Name": "Zoom",
+      "Enabled": true,
+      "ActionType": "CanvasZoom"
+    },
+    {
+      "Name": "Brush",
+      "Enabled": true,
+      "ActionType": "BrushSize"
+    },
+    {
+      "Name": "UndoRedo",
+      "Enabled": true,
+      "ActionType": "UndoRedo"
+    },
+    {
+      "Name": "Layer",
+      "Enabled": true,
+      "ActionType": "LayerUpDown"
+    },
+    {
+      "Name": "Custom",
+      "Enabled": true,
+      "ActionType": "Custom",
+      "PositiveKey": "Ctrl+Alt+Shift+P",
+      "NegativeKey": "Ctrl+Alt+Shift+O"
+    }
+  ]
 }
